@@ -6,6 +6,11 @@ import { searchBilibiliBangumi, findEpisodeByNumber, getBangumiEpisodeDetail } f
 import '../../lib/protobuf-parser.js';
 import '../../lib/opencc.min.js';
 
+// 原接口 bsbsb.top 已停用（2026-12 实测已有片段的视频也返回 404）。下面是官方节点表
+// https://nkbe.top/bilisponsorblock/servers.v4.json（2026-12-07 版）里的两个主节点，数据相同，前一个失败时用后一个。
+// 两个节点都返回 Access-Control-Allow-Origin: *，所以不需要加主机权限。
+const SPONSOR_BLOCK_SERVERS = ['https://bsb.prts.cc', 'https://bsb.mugendaimewtype.com'];
+
 export default defineBackground(() => {
     // 页面状态管理
     let tabPageStates = new Map(); // 存储每个标签页的页面状态
@@ -663,34 +668,52 @@ export default defineBackground(() => {
         return parser.parseDanmakuResponse(buffer);
     }
 
-    // 移除广告片段弹幕
-    async function removeAdSegments(danmakus, bvid, youtubeVideoDuration) {
-        // console.log('移除广告片段弹幕', bvid, youtubeVideoDuration);
-        try {
-            const response = await fetch(`https://bsbsb.top/api/skipSegments?videoID=${bvid}`, {
-                headers: {
-                    origin: 'chrome-extension://dmkbhbnbpfijhgpnfahfioedledohfja',
-                    'x-ext-version': '2.0.0'
+    // 查询 B 站视频某一分P的空降片段。按 BV 号哈希前缀查询，与官方插件 BilibiliSponsorBlock/plugin 一致；
+    // 一个视频的所有分P都在同一条结果里，靠 cid 区分。
+    async function fetchSkipSegments(bvid, cid) {
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(bvid));
+        const hashPrefix = Array.from(new Uint8Array(digest).slice(0, 2), (byte) =>
+            byte.toString(16).padStart(2, '0')
+        ).join('');
+
+        for (const server of SPONSOR_BLOCK_SERVERS) {
+            try {
+                const response = await fetch(`${server}/api/skipSegments/${hashPrefix}`);
+                if (response.status === 404) return [];
+                if (!response.ok) {
+                    console.warn('获取广告片段信息失败:', server, response.status);
+                    continue;
                 }
-            });
-
-            // 如果返回404，表示没有需要跳过的片段
-            if (response.status === 404) {
-                return danmakus;
+                const videos = await response.json();
+                const video = videos.find((item) => item.videoID === bvid);
+                return (video?.segments ?? []).filter((segment) => segment.cid === String(cid));
+            } catch (error) {
+                console.warn('获取广告片段信息失败:', server, error);
             }
+        }
+        return [];
+    }
 
-            if (!response.ok) {
-                console.warn('获取广告片段信息失败:', response.status);
-                return danmakus;
-            }
+    // 移除广告片段弹幕
+    async function removeAdSegments(danmakus, bvid, cid, youtubeVideoDuration) {
+        try {
+            const skipSegments = await fetchSkipSegments(bvid, cid);
 
-            const skipSegments = await response.json();
-
-            // 筛选出赞助（sponsor）类型的片段
-            const sponsorSegments = skipSegments
-                .filter((segment) => segment.category === 'sponsor')
+            // 只取赞助类的跳过片段：静音片段不剪内容，整片标签的时间是 [0, 0]。
+            // 同一段广告常被多人重复标注、时间互相重叠，先合并，否则重叠部分会被重复扣除。
+            const sponsorSegments = [];
+            skipSegments
+                .filter((segment) => segment.category === 'sponsor' && segment.actionType === 'skip')
                 .map((segment) => segment.segment)
-                .sort((a, b) => a[0] - b[0]); // 按开始时间排序
+                .sort((a, b) => a[0] - b[0])
+                .forEach(([start, end]) => {
+                    const last = sponsorSegments.at(-1);
+                    if (last && start <= last[1]) {
+                        last[1] = Math.max(last[1], end);
+                    } else {
+                        sponsorSegments.push([start, end]);
+                    }
+                });
 
             if (sponsorSegments.length === 0) {
                 return danmakus;
@@ -824,6 +847,7 @@ export default defineBackground(() => {
             const processedDanmakus = await removeAdSegments(
                 formattedDanmakus,
                 bvid,
+                cid,
                 youtubeVideoDuration
             );
 
