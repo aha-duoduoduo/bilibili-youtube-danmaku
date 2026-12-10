@@ -216,8 +216,8 @@ bilibili-youtube-danmaku/
 
 ### 2026-12-10
 2.0.2
-- ⚙️ 广告片段数据改为从 [BilibiliSponsorBlock](https://github.com/BilibiliSponsorBlock/plugin) 的新服务器获取，原服务器已停用，广告片段弹幕重新可以自动移除。
-- ⚙️ 修复多人重复标注同一段广告时，弹幕时间被多次前移的问题；多P视频只使用当前分P的广告片段。
+- ⚙️ 修复广告片段弹幕无法自动移除的问题，感谢 [BilibiliSponsorBlock](https://github.com/BilibiliSponsorBlock/plugin) 项目。
+- ⚙️ 优化广告片段弹幕的时间轴处理。
 
 ### 2026-11-25
 2.0.1
